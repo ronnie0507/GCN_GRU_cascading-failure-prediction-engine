@@ -1,170 +1,232 @@
-<!-- <p align="center">
-<img src="/src/frontend/static/icons/Hipster_HeroLogoMaroon.svg" width="300" alt="Online Boutique" />
-</p> -->
-![Continuous Integration](https://github.com/GoogleCloudPlatform/microservices-demo/workflows/Continuous%20Integration%20-%20Main/Release/badge.svg)
+# Predicting Cascading Failures in Cloud-Native Microservices Using GCN-GRU
 
-**Online Boutique** is a cloud-first microservices demo application.  The application is a
-web-based e-commerce app where users can browse items, add them to the cart, and purchase them.
+**An experimental anomaly monitoring and failure prediction system for microservice architectures.**
 
-Google uses this application to demonstrate how developers can modernize enterprise applications using Google Cloud products, including: [Google Kubernetes Engine (GKE)](https://cloud.google.com/kubernetes-engine), [Cloud Service Mesh (CSM)](https://cloud.google.com/service-mesh), [gRPC](https://grpc.io/), [Cloud Operations](https://cloud.google.com/products/operations), [Spanner](https://cloud.google.com/spanner), [Memorystore](https://cloud.google.com/memorystore), [AlloyDB](https://cloud.google.com/alloydb), and [Gemini](https://ai.google.dev/). This application works on any Kubernetes cluster.
+## Overview
 
-If you’re using this demo, please **★Star** this repository to show your interest!
+This project explores the use of Graph Convolutional Networks (GCN) and Gated Recurrent Units (GRU) to identify abnormal behaviour and potential cascading failures in cloud-native microservices.
 
-**Note to Googlers:** Please fill out the form at [go/microservices-demo](http://go/microservices-demo).
+The system combines service dependency relationships, infrastructure metrics, and distributed tracing data to monitor microservice behaviour and identify services exhibiting anomalous patterns.
 
-## Architecture
+The implementation uses Google's Online Boutique microservices application as the experimental benchmark.
 
-**Online Boutique** is composed of 11 microservices written in different
-languages that talk to each other over gRPC.
+## Research Objectives
 
-[![Architecture of
-microservices](/docs/img/architecture-diagram.png)](/docs/img/architecture-diagram.png)
+- Model dependencies between microservices using a service dependency graph.
+- Analyse temporal patterns in microservice performance metrics.
+- Develop a hybrid GCN-GRU architecture for anomaly detection.
+- Monitor service behaviour using Prometheus and Jaeger.
+- Evaluate system behaviour under controlled latency injection.
+- Visualise anomaly scores and service health through a monitoring dashboard.
 
-Find **Protocol Buffers Descriptions** at the [`./protos` directory](/protos).
+## System Architecture
 
-| Service                                              | Language      | Description                                                                                                                       |
-| ---------------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| [frontend](/src/frontend)                           | Go            | Exposes an HTTP server to serve the website. Does not require signup/login and generates session IDs for all users automatically. |
-| [cartservice](/src/cartservice)                     | C#            | Stores the items in the user's shopping cart in Redis and retrieves it.                                                           |
-| [productcatalogservice](/src/productcatalogservice) | Go            | Provides the list of products from a JSON file and ability to search products and get individual products.                        |
-| [currencyservice](/src/currencyservice)             | Node.js       | Converts one money amount to another currency. Uses real values fetched from European Central Bank. It's the highest QPS service. |
-| [paymentservice](/src/paymentservice)               | Node.js       | Charges the given credit card info (mock) with the given amount and returns a transaction ID.                                     |
-| [shippingservice](/src/shippingservice)             | Go            | Gives shipping cost estimates based on the shopping cart. Ships items to the given address (mock)                                 |
-| [emailservice](/src/emailservice)                   | Python        | Sends users an order confirmation email (mock).                                                                                   |
-| [checkoutservice](/src/checkoutservice)             | Go            | Retrieves user cart, prepares order and orchestrates the payment, shipping and the email notification.                            |
-| [recommendationservice](/src/recommendationservice) | Python        | Recommends other products based on what's given in the cart.                                                                      |
-| [adservice](/src/adservice)                         | Java          | Provides text ads based on given context words.                                                                                   |
-| [loadgenerator](/src/loadgenerator)                 | Python/Locust | Continuously sends requests imitating realistic user shopping flows to the frontend.                                              |
+```text
+       Online Boutique Application
+                  |
+          Microservices
+                  |
+       +----------+----------+
+       |                     |
+   Prometheus              Jaeger
+   Metrics                 Traces
+       |                     |
+       +----------+----------+
+                  |
+          Data Collection
+                  |
+       Feature Extraction
+                  |
+       Service Dependency Graph
+                  |
+             GCN Layer
+                  |
+             GRU Layer
+                  |
+        Anomaly Prediction
+                  |
+          Monitoring API
+                  |
+        GCN-GRU Dashboard
+```
 
-## Screenshots
+## Technology Stack
 
-| Home Page                                                                                                         | Checkout Screen                                                                                                    |
-| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| [![Screenshot of store homepage](/docs/img/online-boutique-frontend-1.png)](/docs/img/online-boutique-frontend-1.png) | [![Screenshot of checkout screen](/docs/img/online-boutique-frontend-2.png)](/docs/img/online-boutique-frontend-2.png) |
+| Component | Technology |
+|---|---|
+| Benchmark application | Google Online Boutique |
+| Containerisation | Docker |
+| Orchestration | Kubernetes |
+| Local cluster | Minikube |
+| Metrics monitoring | Prometheus |
+| Distributed tracing | OpenTelemetry |
+| Trace analysis | Jaeger |
+| Machine learning | PyTorch |
+| Model architecture | GCN-GRU |
+| Data processing | Python, Pandas |
+| Dashboard | Python, Streamlit |
 
-## Quickstart (GKE)
+## Model Architecture
 
-1. Ensure you have the following requirements:
-   - [Google Cloud project](https://cloud.google.com/resource-manager/docs/creating-managing-projects#creating_a_project).
-   - Shell environment with `gcloud`, `git`, and `kubectl`.
+The proposed model combines two neural network components:
 
-2. Clone the latest major version.
+### Graph Convolutional Network (GCN)
 
-   ```sh
-   git clone --depth 1 --branch v0 https://github.com/GoogleCloudPlatform/microservices-demo.git
-   cd microservices-demo/
-   ```
+- Represents microservices as nodes in a dependency graph.
+- Captures relationships between connected services.
+- Learns service-level features using graph structure.
 
-   The `--depth 1` argument skips downloading git history.
+### Gated Recurrent Unit (GRU)
 
-3. Set the Google Cloud project and region and ensure the Google Kubernetes Engine API is enabled.
+- Processes sequential service metrics.
+- Learns temporal performance patterns.
+- Helps identify changes in service behaviour over time.
 
-   ```sh
-   export PROJECT_ID=<PROJECT_ID>
-   export REGION=us-central1
-   gcloud services enable container.googleapis.com \
-     --project=${PROJECT_ID}
-   ```
+### Combined GCN-GRU
 
-   Substitute `<PROJECT_ID>` with the ID of your Google Cloud project.
+The GCN component captures relationships between services, while the GRU component captures temporal dependencies.
 
-4. Create a GKE cluster and get the credentials for it.
+The combined architecture is used to generate service-level anomaly scores and identify potential abnormal behaviour.
 
-   ```sh
-   gcloud container clusters create-auto online-boutique \
-     --project=${PROJECT_ID} --region=${REGION} \
-     --labels dev-tutorial=online-boutique
-   ```
+## Monitoring and Data Collection
 
-   Creating the cluster may take a few minutes.
+The monitoring pipeline collects:
 
-5. Deploy Online Boutique to the cluster.
+- CPU and memory utilisation.
+- Microservice performance metrics.
+- Service dependency information.
+- Distributed trace data.
+- Application span latency.
 
-   ```sh
-   kubectl apply -f ./release/kubernetes-manifests.yaml
-   ```
+Prometheus is used for metrics collection, while Jaeger provides distributed tracing information.
 
-6. Wait for the pods to be ready.
+## Fault Injection Experiments
 
-   ```sh
-   kubectl get pods
-   ```
+Controlled latency injection is used to study how performance degradation affects connected microservices.
 
-   After a few minutes, you should see the Pods in a `Running` state:
+The experiment consists of four stages:
 
-   ```
-   NAME                                     READY   STATUS    RESTARTS   AGE
-   adservice-76bdd69666-ckc5j               1/1     Running   0          2m58s
-   cartservice-66d497c6b7-dp5jr             1/1     Running   0          2m59s
-   checkoutservice-666c784bd6-4jd22         1/1     Running   0          3m1s
-   currencyservice-5d5d496984-4jmd7         1/1     Running   0          2m59s
-   emailservice-667457d9d6-75jcq            1/1     Running   0          3m2s
-   frontend-6b8d69b9fb-wjqdg                1/1     Running   0          3m1s
-   loadgenerator-665b5cd444-gwqdq           1/1     Running   0          3m
-   paymentservice-68596d6dd6-bf6bv          1/1     Running   0          3m
-   productcatalogservice-557d474574-888kr   1/1     Running   0          3m
-   recommendationservice-69c56b74d4-7z8r5   1/1     Running   0          3m1s
-   redis-cart-5f59546cdd-5jnqf              1/1     Running   0          2m58s
-   shippingservice-6ccc89f8fd-v686r         1/1     Running   0          2m58s
-   ```
+| Stage | Injected latency | Purpose |
+|---|---:|---|
+| Stage 1 | 0 ms | Baseline observation |
+| Stage 2 | 100 ms | Low-latency degradation |
+| Stage 3 | 300 ms | Higher-latency degradation |
+| Stage 4 | 0 ms | Recovery observation |
 
-7. Access the web frontend in a browser using the frontend's external IP.
+The collected metrics and traces are analysed to observe service-level performance changes and model predictions.
 
-   ```sh
-   kubectl get service frontend-external | awk '{print $4}'
-   ```
+**Note:** Injected latency values represent experimental configurations, not measured application latency.
 
-   Visit `http://EXTERNAL_IP` in a web browser to access your instance of Online Boutique.
+## Experimental Monitoring Dashboard
 
-8. Congrats! You've deployed the default Online Boutique. To deploy a different variation of Online Boutique (e.g., with Google Cloud Operations tracing, Istio, etc.), see [Deploy Online Boutique variations with Kustomize](#deploy-online-boutique-variations-with-kustomize).
+The dashboard provides:
 
-9. Once you are done with it, delete the GKE cluster.
+- Number of monitored services.
+- Anomaly candidate count.
+- Normal service count.
+- Service-level anomaly scores.
+- Fault injection experiment results.
+- Trace latency measurements.
+- Rolling prediction information.
 
-   ```sh
-   gcloud container clusters delete online-boutique \
-     --project=${PROJECT_ID} --region=${REGION}
-   ```
+It reads experiment data and presents the latest available monitoring results.
 
-   Deleting the cluster may take a few minutes.
+## Project Structure
 
-## Additional deployment options
+```text
+online-boutique/
+│
+├── dashboard/
+│   ├── app.py
+│   └── app_v2.py
+│
+├── research-data/
+│   ├── baseline/
+│   ├── fault-injection/
+│   │   ├── results/
+│   │   ├── dynamic_controller.py
+│   │   └── analyze_timeline.py
+│   │
+│   ├── model/
+│   │   ├── gcn_gru.py
+│   │   ├── gcn_gru_v2.py
+│   │   ├── predict.py
+│   │   ├── predict_v2.py
+│   │   ├── gcn_gru_model.pt
+│   │   └── gcn_gru_model_v2.pt
+│   │
+│   ├── collect_metrics.py
+│   └── extract_traces.py
+│
+├── otel-servicemonitor.yaml
+├── otel-values.yaml
+└── README.md
+```
 
-- **Terraform**: [See these instructions](/terraform) to learn how to deploy Online Boutique using [Terraform](https://www.terraform.io/intro).
-- **Istio / Cloud Service Mesh**: [See these instructions](/kustomize/components/service-mesh-istio/README.md) to deploy Online Boutique alongside an Istio-backed service mesh.
-- **Non-GKE clusters (Minikube, Kind, etc)**: See the [Development guide](/docs/development-guide.md) to learn how you can deploy Online Boutique on non-GKE clusters.
-- **AI assistant using Gemini**: [See these instructions](/kustomize/components/shopping-assistant/README.md) to deploy a Gemini-powered AI assistant that suggests products to purchase based on an image.
-- **And more**: The [`/kustomize` directory](/kustomize) contains instructions for customizing the deployment of Online Boutique with other variations.
+## Experimental Results
 
-## Documentation
+The current experimental implementation includes:
 
-- [Development](/docs/development-guide.md) to learn how to run and develop this app locally.
+- Baseline service monitoring.
+- Multiple latency injection experiment runs.
+- Metrics and distributed trace collection.
+- GCN-GRU V2 rolling predictions.
+- Service-level anomaly candidate identification.
+- Recovery-stage observations.
 
-## Demos featuring Online Boutique
+The latest recorded experiment is:
 
-- [Security hardening of the OnlineBoutique sample apps with the Docker Hardened Images (DHI)](https://medium.com/google-cloud/security-hardening-of-the-onlineboutique-sample-apps-with-docker-hardened-images-dhi-ca1fad348343)
-- [alpine, distroless or scratch?](https://medium.com/google-cloud/alpine-distroless-or-scratch-caac35250e0b)
-- [Platform Engineering in action: Deploy the Online Boutique sample apps with Score and Humanitec](https://medium.com/p/d99101001e69)
-- [The new Kubernetes Gateway API with Istio and Anthos Service Mesh (ASM)](https://medium.com/p/9d64c7009cd)
-- [Use Azure Redis Cache with the Online Boutique sample on AKS](https://medium.com/p/981bd98b53f8)
-- [Sail Sharp, 8 tips to optimize and secure your .NET containers for Kubernetes](https://medium.com/p/c68ba253844a)
-- [Deploy multi-region application with Anthos and Google cloud Spanner](https://medium.com/google-cloud/a2ea3493ed0)
-- [Use Google Cloud Memorystore (Redis) with the Online Boutique sample on GKE](https://medium.com/p/82f7879a900d)
-- [Use Helm to simplify the deployment of Online Boutique, with a Service Mesh, GitOps, and more!](https://medium.com/p/246119e46d53)
-- [How to reduce microservices complexity with Apigee and Anthos Service Mesh](https://cloud.google.com/blog/products/application-modernization/api-management-and-service-mesh-go-together)
-- [gRPC health probes with Kubernetes 1.24+](https://medium.com/p/b5bd26253a4c)
-- [Use Google Cloud Spanner with the Online Boutique sample](https://medium.com/p/f7248e077339)
-- [Seamlessly encrypt traffic from any apps in your Mesh to Memorystore (redis)](https://medium.com/google-cloud/64b71969318d)
-- [Strengthen your app's security with Cloud Service Mesh and Anthos Config Management](https://cloud.google.com/service-mesh/docs/strengthen-app-security)
-- [From edge to mesh: Exposing service mesh applications through GKE Ingress](https://cloud.google.com/architecture/exposing-service-mesh-apps-through-gke-ingress)
-- [Take the first step toward SRE with Cloud Operations Sandbox](https://cloud.google.com/blog/products/operations/on-the-road-to-sre-with-cloud-operations-sandbox)
-- [Deploying the Online Boutique sample application on Cloud Service Mesh](https://cloud.google.com/service-mesh/docs/onlineboutique-install-kpt)
-- [Anthos Service Mesh Workshop: Lab Guide](https://codelabs.developers.google.com/codelabs/anthos-service-mesh-workshop)
-- [KubeCon EU 2019 - Reinventing Networking: A Deep Dive into Istio's Multicluster Gateways - Steve Dake, Independent](https://youtu.be/-t2BfT59zJA?t=982)
-- Google Cloud Next'18 SF
-  - [Day 1 Keynote](https://youtu.be/vJ9OaAqfxo4?t=2416) showing GKE On-Prem
-  - [Day 3 Keynote](https://youtu.be/JQPOPV_VH5w?t=815) showing Stackdriver
-    APM (Tracing, Code Search, Profiler, Google Cloud Build)
-  - [Introduction to Service Management with Istio](https://www.youtube.com/watch?v=wCJrdKdD6UM&feature=youtu.be&t=586)
-- [Google Cloud Next'18 London – Keynote](https://youtu.be/nIq2pkNcfEI?t=3071)
-  showing Stackdriver Incident Response Management
-- [Microservices demo showcasing Go Micro](https://github.com/go-micro/demo)
+**Experiment ID:** `20261213_174338`
+
+Results are stored in:
+
+```text
+research-data/fault-injection/results/
+```
+
+The current results are experimental observations. Further repeated experiments and quantitative evaluation are required to establish prediction accuracy, false-positive rates, and generalisation performance.
+
+## Running the Dashboard
+
+Activate the Python virtual environment:
+
+```bash
+source .venv/bin/activate
+```
+
+Run the dashboard:
+
+```bash
+streamlit run dashboard/app_v2.py
+```
+
+Open the local URL displayed in the terminal.
+
+## Research Scope and Limitations
+
+- Evaluation is currently based on the Online Boutique benchmark.
+- Experiments use controlled latency injection.
+- Prediction performance requires further validation across repeated experimental runs.
+- The current implementation is an experimental research prototype, not a production failure-prevention system.
+
+## Future Enhancements
+
+- Expand the range of fault injection scenarios.
+- Improve anomaly detection and reduce false positives.
+- Evaluate model performance using precision, recall, and F1-score.
+- Compare GCN-GRU against baseline anomaly detection approaches.
+- Evaluate generalisation across different microservice workloads.
+- Improve real-time monitoring and visualisation.
+
+## Authors
+
+**Research Project:** Predicting Cascading Failures in Cloud-Native Microservices
+
+**Team Members:**
+- Avinash B. Zirli
+- Sagar U. B.
+- Ramesh S. K.
+
+## Repository
+
+[GCN-GRU Cascading Failure Prediction](https://github.com/Avinash1986-abc/gcn-gru-cascading-failure-prediction)
