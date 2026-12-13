@@ -27,3 +27,21 @@ pkg/
 release/wi-kubernetes-manifests.yaml
 vendor/
 gha-creds-*.json
+
+# Python generated files
+__pycache__/
+*.pyc
+
+# Temporary backups
+*.bak
+*.backup
+research-data/backups/
+
+# Generated build metadata
+build-artifacts.json
+
+# Old experiment snapshots
+*_backup.py
+*_before_*.py
+dashboard/app_v2_before_experiment.py
+otel-collector-backup.yaml
