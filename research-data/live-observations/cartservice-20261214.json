@@ -1,0 +1,34 @@
+[
+  {
+    "service": "cartservice",
+    "target": 1797217965,
+    "target_utc": "2026-12-14T03:12:45+00:00",
+    "prediction_utc": "2026-12-14T03:12:46.379428+00:00",
+    "status": "ANOMALY CANDIDATE",
+    "score": 0.36031025648117065,
+    "threshold": 0.3549736738204956,
+    "features": 2,
+    "metrics": {
+      "timestamp": 1797217965,
+      "service": "cartservice",
+      "cpu_cores": 0.004780464585,
+      "memory_bytes": 46751744.0
+    }
+  },
+  {
+    "service": "cartservice",
+    "target": 1797217980,
+    "target_utc": "2026-12-14T03:13:00+00:00",
+    "prediction_utc": "2026-12-14T03:13:00.151760+00:00",
+    "status": "NORMAL",
+    "score": 0.34624138474464417,
+    "threshold": 0.3549736738204956,
+    "features": 2,
+    "metrics": {
+      "timestamp": 1797217980,
+      "service": "cartservice",
+      "cpu_cores": 0.004700476364,
+      "memory_bytes": 46751744.0
+    }
+  }
+]

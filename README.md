@@ -64,7 +64,7 @@ The implementation uses Google's Online Boutique microservices application as th
 | Machine learning | PyTorch |
 | Model architecture | GCN-GRU |
 | Data processing | Python, Pandas |
-| Dashboard | Python, Streamlit |
+| Dashboard | Python HTTP server, Plotly |
 
 ## Model Architecture
 
@@ -186,21 +186,69 @@ research-data/fault-injection/results/
 
 The current results are experimental observations. Further repeated experiments and quantitative evaluation are required to establish prediction accuracy, false-positive rates, and generalisation performance.
 
-## Running the Dashboard
+## Run the dashboard with live Prometheus metrics
 
-Activate the Python virtual environment:
+These PowerShell commands run from the repository root. Use Docker Desktop with Linux containers, kind, kubectl, and Python 3.13. This setup uses a single-node kind cluster named `boutique-monitor`.
 
-```bash
-source .venv/bin/activate
+### 1. Deploy Online Boutique and Prometheus
+
+With Docker Desktop running, create the cluster once or reuse it.
+
+```powershell
+if ((kind get clusters) -notcontains 'boutique-monitor') {
+    kind create cluster --name boutique-monitor --wait 180s
+}
+kubectl config use-context kind-boutique-monitor
+kubectl --context kind-boutique-monitor apply -f release/kubernetes-manifests.yaml
+kubectl --context kind-boutique-monitor wait --for=condition=Available deployment --all -n default --timeout=8m
+python monitoring/install.py
 ```
 
-Run the dashboard:
+The installer discovers the node address and copies its public serving certificate into the monitoring namespace. Prometheus scrapes kubelet CPU and memory measurements every 10 seconds with read-only metrics access. The deployment retains up to 24 hours of samples on a persistent volume.
 
-```bash
-streamlit run dashboard/app_v2.py
+### 2. Connect the dashboard
+
+Keep the port-forward running in one terminal.
+
+```powershell
+kubectl --context kind-boutique-monitor -n boutique-monitoring port-forward --address 127.0.0.1 service/prometheus 9091:9090
 ```
 
-Open the local URL displayed in the terminal.
+In a second terminal, create the environment on first use and install the dashboard dependencies.
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install numpy pandas torch plotly
+```
+
+Start the dashboard using the same Windows account that can run `kubectl get pods -n default`.
+
+```powershell
+.\.venv\Scripts\python.exe dashboard/app_v2.py
+```
+
+Open [the local dashboard](http://127.0.0.1:8050/). It shows the bundled experiment until Prometheus supplies 11 consecutive 15-second metric timestamps. In a third terminal, check the scrape target and the dashboard's current data source.
+
+```powershell
+(Invoke-RestMethod http://127.0.0.1:9091/api/v1/targets).data.activeTargets | Select-Object health,lastError
+$d = Invoke-RestMethod http://127.0.0.1:8050/api/data
+$d | Select-Object live,collection_error,prediction_time_utc
+$d.services | Select-Object service,score,threshold,status,observed_features
+```
+
+A healthy target reports `up`. When `live` is true, the dashboard computes scores from cluster metrics with the saved GCN-GRU V2 checkpoint.
+
+### Verified cartservice recovery
+
+On December 14, 2026, two consecutive live samples crossed the same service-specific validation threshold. Both predictions used observed CPU and memory. The cluster ran its ordinary Online Boutique workload throughout, without fault injection or a Kubernetes restart.
+
+| Metric time (UTC) | Score | Validation threshold | Model status |
+|---|---:|---:|---|
+| 03:12:45 | 0.360310 | 0.354974 | ANOMALY CANDIDATE |
+| 03:13:00 | 0.346241 | 0.354974 | NORMAL |
+
+This records a return below the model threshold. Future crossings depend on the workload. [Captured timestamps, metrics, and scores](research-data/live-observations/cartservice-20261214.json)
+
 
 ## Research Scope and Limitations
 
