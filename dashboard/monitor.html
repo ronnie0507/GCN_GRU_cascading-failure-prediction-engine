@@ -3,9 +3,18 @@
 <title>GCN-GRU Microservice Monitor</title><script src="/plotly.js"></script>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#19312f;font:15px/1.5 "Segoe UI",Arial,sans-serif}header{background:#103b37;color:white;padding:28px max(5vw,20px)}header small{letter-spacing:.12em;color:#b2d7c6}h1{font-size:clamp(27px,4vw,40px);margin:2px 0 8px;font-weight:600;letter-spacing:-.04em}header p{color:#d2e3dc;margin:0}main{max-width:1440px;margin:auto;padding:22px 4vw 48px}h2,h3{margin:0;font-weight:600;letter-spacing:-.02em}section,article{background:white;padding:20px;border:1px solid #d6e0da;border-radius:10px;margin:12px 0}section p,article p{margin:4px 0 12px;color:#526862}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{padding:7px 10px;text-align:left;border-bottom:1px solid #e4ebe7}th{font-size:12px;color:#51665d}.scroll{overflow:auto}.plot{height:330px}.network{height:445px}.ok{color:#147454}.alert{color:#a34b08}.stats{display:flex;gap:24px;flex-wrap:wrap;font-size:16px;font-weight:600}select{padding:6px;border:1px solid #adbeb4;border-radius:5px}@media(max-width:850px){.grid{display:block}.network{height:500px}main{padding:12px}article,section{padding:12px}}
+.overview{display:grid;grid-template-columns:minmax(0,2fr) minmax(290px,1fr);gap:16px;align-items:start}.overview section{min-width:0}.recovery{border-top:4px solid #496c75}.record-label{font-weight:650;color:#365964}.samples{display:flex;flex-wrap:wrap;gap:16px;margin:16px 0}.sample{flex:1;background:#f2f6f4;padding:12px;border-radius:6px}.sample strong{display:block;font-size:24px;font-variant-numeric:tabular-nums}.sample b,.sample time{font-size:12px}.recovery a{color:#14584e}@media(max-width:1100px){.overview{display:block}}
 </style>
 <header><small>ONLINE BOUTIQUE &nbsp; / &nbsp; GCN–GRU V2</small><h1>Microservice anomaly monitor</h1><p id="source" role="status">Loading predictions…</p></header>
-<main><section><div class="stats" id="counts"></div><p id="time"></p><p id="availability"></p><div class="scroll"><table><thead><tr><th>Microservice</th><th>Forecast error</th><th>Validation P95</th><th>Status</th><th>Features</th><th>Ready / total pods</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<main><div class="overview"><section><h2 id="score-heading">Service scores</h2><div class="stats" id="counts"></div><p id="time"></p><p id="availability"></p><div class="scroll"><table><thead><tr><th>Microservice</th><th>Forecast error</th><th>Validation P95</th><th>Status</th><th>Features</th><th>Ready / total pods</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<section class="recovery" aria-labelledby="recovery-heading">
+<p class="record-label">Recorded observation · 14 December 2026</p>
+<h2 id="recovery-heading">cartservice recovery</h2>
+<p>The score fell below its validation threshold of <strong>0.354974</strong> in 15 seconds.</p>
+<div class="samples"><div class="sample"><time datetime="2026-12-14T03:12:45+00:00">08:42:45 IST</time><strong>0.360310</strong><b class="alert">ANOMALY CANDIDATE</b></div><div class="sample"><time datetime="2026-12-14T03:13:00+00:00">08:43:00 IST</time><strong>0.346241</strong><b class="ok">NORMAL</b></div></div>
+<p>Captured from Prometheus CPU and memory measurements during ordinary Online Boutique traffic.</p>
+<a href="https://github.com/ronnie0507/GCN_GRU_cascading-failure-prediction-engine/blob/0ceccb6d/research-data/live-observations/cartservice-20261214.json">View recorded samples</a>
+</section></div>
 <section><h2>Service telemetry</h2><label>Service <select id="service"></select></label><div class="grid"><div><h3>Anomaly score</h3><div class="plot" id="score"></div></div><div><h3>CPU usage</h3><div class="plot" id="cpu"></div></div><div><h3>Memory usage</h3><div class="plot" id="memory"></div></div><div><h3>Observed span latency</h3><p>Recorded Jaeger spans from the experiment</p><div class="plot" id="latency"></div></div></div></section>
 <section><h2>Observed dependency graph</h2><p>Arrows follow calls seen in the captured traces. Coverage is partial. Green indicates normal, amber an anomaly candidate, and gray insufficient data.</p><div id="network" class="network"></div></section>
 <section><h2>Fault injection experiment</h2><p id="experiment"></p><div id="stages" class="plot"></div></section></main>
@@ -48,7 +57,7 @@ function cell(row,v){row.insertCell().textContent=v}
 async function refresh(){
  try{
  const response=await fetch('/api/data',{cache:'no-store'});const d=await response.json();if(!response.ok)throw Error(d.error||response.status);
- data=d;el('source').textContent=d.live?'Live Prometheus inference':'Recorded experiment · '+d.experiment.run;
+ data=d;el('score-heading').textContent=d.live?'Live service scores':'Recorded experiment scores';el('source').textContent=d.live?'Live Prometheus inference':'Recorded experiment · '+d.experiment.run;
  el('time').textContent='Last prediction: '+d.prediction_time_utc+'  ·  Dashboard refresh: 10 seconds';
  el('availability').textContent=[d.live?'':'Live metrics unavailable.',d.kubernetes_error?'Kubernetes pod health unavailable.':''].join(' ');
  el('counts').textContent=d.services.length+' services  ·  '+d.services.filter(s=>s.status==='ANOMALY CANDIDATE').length+' anomaly candidates  ·  '+d.services.filter(s=>s.status==='NORMAL').length+' normal';
