@@ -1,5 +1,12 @@
 import json
 import subprocess
+import time
+import threading
+from functools import lru_cache
+from urllib.parse import urlencode
+from urllib.request import urlopen
+from urllib.error import URLError
+from importlib.resources import files
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -27,74 +34,30 @@ class GCNGRU(nn.Module):
         _, h = self.gru(x)
         return self.head(h[-1]).reshape(b, nodes, -1)
 
-def get_model_scores():
-    saved = torch.load(MODEL_PATH, map_location="cpu", weights_only=False)
+RUN = DATA / "fault-injection" / "results" / "20261213_174338"
+LOCK = threading.Lock()
+LIVE_HISTORY = {}
+LIVE_CACHE = {}
+
+
+@lru_cache(maxsize=1)
+def checkpoint():
+    with torch.serialization.safe_globals([
+        np._core.multiarray._reconstruct, np.ndarray, np.dtype,
+        np.dtypes.Float32DType, np.dtypes.Float64DType,
+    ]):
+        return torch.load(MODEL_PATH, map_location="cpu", weights_only=True)
+
+
+def infer(m):
+    saved = checkpoint()
     services = saved["services"]
-    mean = np.asarray(saved["mean"], dtype=np.float32)
-    std = np.asarray(saved["std"], dtype=np.float32)
-    medians = np.asarray(saved["medians"], dtype=np.float32)
-    thresholds = np.asarray(saved["threshold"], dtype=np.float32)
-    seq = int(saved["sequence_length"])
-
-    # Prefer the latest recorded GCN-GRU prediction from a completed
-    # fault-injection experiment when rolling predictions are available.
-    results_root = DATA / "fault-injection" / "results"
-    prediction_files = sorted(
-        results_root.glob("*/rolling_predictions.csv"),
-        key=lambda f: f.parent.name,
-        reverse=True
+    mean, std, medians, thresholds = (
+        np.asarray(saved[key], dtype=np.float32)
+        for key in ("mean", "std", "medians", "threshold")
     )
-
-    if prediction_files:
-        prediction_file = prediction_files[0]
-        rolling = pd.read_csv(prediction_file)
-
-        if not rolling.empty:
-            rolling["prediction_time_utc"] = pd.to_datetime(
-                rolling["prediction_time_utc"], utc=True
-            )
-            latest_time = rolling["prediction_time_utc"].max()
-            latest = rolling[
-                rolling["prediction_time_utc"] == latest_time
-            ]
-
-            by_service = {
-                str(row["service"]): row
-                for _, row in latest.iterrows()
-            }
-
-            results = []
-            for service in services:
-                row = by_service.get(service)
-
-                if row is None:
-                    score, status, count = None, "INSUFFICIENT DATA", 0
-                else:
-                    score = float(row["anomaly_score"])
-                    if not np.isfinite(score):
-                        score = None
-                    status = str(row["status"])
-                    count = int(row["observed_features"])
-
-                results.append({
-                    "service": service,
-                    "score": None if score is None else round(score, 5),
-                    "status": status,
-                    "observed_features": count
-                })
-
-            results.sort(
-                key=lambda item: -1 if item["score"] is None
-                else item["score"],
-                reverse=True
-            )
-
-            stage = int(latest["stage"].iloc[0])
-            latency = int(latest["injected_latency_ms"].iloc[0])
-            label = f"Rolling · Stage {stage} · {latency} ms"
-            return results, label, services
-
-    m = pd.read_csv(DATA / "metrics.csv")
+    seq = int(saved["sequence_length"])
+    m = m.copy()
     m["service"] = m["pod"].apply(
         lambda p: next((s for s in services if p.startswith(s + "-")), None)
     )
@@ -173,7 +136,7 @@ def get_model_scores():
 
         results.append({
             "service": service,
-            "score": None if score is None else round(score, 5),
+            "score": None if score is None else score,
             "status": status,
             "observed_features": count
         })
@@ -182,7 +145,7 @@ def get_model_scores():
         key=lambda item: -1 if item["score"] is None else item["score"],
         reverse=True
     )
-    return results, "Per-service P95", services
+    return results, int(wide.index[-1])
 
 def get_pod_health(services):
     health = {s: {"pods": 0, "ready": 0, "restarts": 0}
@@ -219,12 +182,7 @@ def get_pod_health(services):
 
 
 def get_experiment_data():
-    results_dir = DATA / "fault-injection" / "results"
-    folders = [p for p in results_dir.iterdir() if p.is_dir()]
-    if not folders:
-        return {"run": None, "rows": []}
-
-    run = max(folders, key=lambda p: p.stat().st_mtime)
+    run = RUN
     stage_names = {
         1: "Baseline (0 ms)",
         2: "Fault (100 ms)",
@@ -262,153 +220,105 @@ def get_experiment_data():
     return {"run": run.name, "rows": rows}
 
 
-def get_dashboard_data():
-    results, threshold, services = get_model_scores()
-    health, kube_error = get_pod_health(services)
-    edges = pd.read_csv(DATA / "dependencies.csv").fillna("").to_dict("records")
-
-    for item in results:
-        item["health"] = health[item["service"]]
-
-    return {
-        "services": results,
-        "experiment": get_experiment_data(),
-        "edges": edges,
-        "threshold": threshold,
-        "kubernetes_error": kube_error,
-        "note": "Experimental healthy-baseline anomaly indicator. Not a failure probability or validated cascading-failure prediction."
+def fetch_metrics(end):
+    selector = '{namespace="default",container!="",container!="POD"}'
+    cpu = "container_cpu_usage_seconds_total" + selector
+    memory = "container_memory_working_set_bytes" + selector
+    queries = {
+        "cpu_cores": f"rate({cpu}[5m]) and (time()-timestamp({cpu}) < 60)",
+        "memory_bytes": f"{memory} and (time()-timestamp({memory}) < 60)",
     }
-
-HTML = r"""
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GCN-GRU Microservice Monitor</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#101827;color:#e8eef8;font-family:Arial,sans-serif}
-header{padding:22px 5%;background:#172338;border-bottom:1px solid #30415c}
-h1{margin:0;font-size:25px}
-header p{color:#aabbd1;margin:8px 0 0}
-main{max-width:1200px;margin:auto;padding:24px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px}
-.card,.panel{background:#1a2940;border:1px solid #30415c;border-radius:12px;padding:18px}
-.card small{color:#aabbd1}
-.card strong{display:block;font-size:27px;margin-top:10px}
-.panel{margin-top:20px;overflow-x:auto}
-h2{font-size:18px;margin:0 0 15px}
-table{width:100%;border-collapse:collapse;min-width:650px}
-th,td{text-align:left;padding:12px 10px;border-bottom:1px solid #30415c}
-th{color:#aabbd1;font-size:13px}
-.normal{color:#62d9a2;font-weight:bold}
-.anomaly{color:#ffb45e;font-weight:bold}
-.bad{color:#ff7777}
-.good{color:#62d9a2}
-.edge-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px}
-.edge{padding:10px;background:#22334c;border-radius:7px;color:#cbd8e9}
-.note{color:#f5ca79;line-height:1.5}
-#updated{color:#aabbd1;font-size:13px}
-button{background:#385d91;color:white;border:0;border-radius:7px;padding:10px 15px;cursor:pointer}
-</style>
-</head>
-<body>
-<header>
-<h1>GCN-GRU Microservice Monitor</h1>
-<p>Online Boutique · Experimental anomaly monitoring dashboard</p>
-</header>
-<main>
-<div class="cards">
-<div class="card"><small>Services monitored</small><strong id="total">--</strong></div>
-<div class="card"><small>Anomaly candidates</small><strong id="anomalies">--</strong></div>
-<div class="card"><small>Normal services</small><strong id="normal">--</strong></div>
-<div class="card"><small>Threshold method</small><strong id="threshold">--</strong></div>
-</div>
+    rows = {}
+    for field, expression in queries.items():
+        params = urlencode(dict(query=f"sum by (pod) ({expression})",
+                                start=end-1800, end=end, step=15))
+        with urlopen("http://127.0.0.1:9091/api/v1/query_range?" + params,
+                     timeout=2) as response:
+            payload = json.load(response)
+        if payload.get("status") != "success":
+            raise ValueError("Prometheus query failed")
+        for series in payload["data"]["result"]:
+            pod = series["metric"]["pod"]
+            if not any(pod.startswith(s + "-") for s in checkpoint()["services"]):
+                continue
+            for stamp, value in series["values"]:
+                if np.isfinite(float(value)):
+                    rows.setdefault((stamp, pod), {})[field] = float(value)
+    frame = pd.DataFrame([dict(timestamp=t, pod=p, **values)
+                          for (t, p), values in rows.items()])
+    needed = int(checkpoint()["sequence_length"]) + 1
+    if frame.empty or not set(range(end-(needed-1)*15, end+1, 15)).issubset(frame.timestamp):
+        raise ValueError("Waiting for continuous recent service metrics")
+    return frame.reindex(columns=["timestamp","pod","cpu_cores","memory_bytes"])
 
 
-<section class="panel">
-<h2>Fault Injection Experiment — Trace Latency</h2>
-<p class="note">Actual Jaeger application-span measurements collected during the four experiment stages. Values are observed latency, not model predictions.</p>
-<p id="experimentRun">Loading experiment...</p>
-<table>
-<thead><tr><th>Stage</th><th>Service</th><th>Spans</th><th>Median latency (ms)</th><th>P95 latency (ms)</th></tr></thead>
-<tbody id="experimentRows"></tbody>
-</table>
-</section>
+def live_snapshot():
+    end = int(time.time()) // 15 * 15
+    with LOCK:
+        if LIVE_CACHE.get("end") != end:
+            try:
+                frame = fetch_metrics(end)
+                scores, target = infer(frame)
+                predicted = pd.Timestamp.now(tz="UTC").isoformat()
+                LIVE_HISTORY[target] = [dict(service=r["service"], timestamp=target,
+                                             anomaly_score=r["score"]) for r in scores]
+                while len(LIVE_HISTORY) > 240:
+                    del LIVE_HISTORY[min(LIVE_HISTORY)]
+                snapshot = (scores, predicted, frame, [
+                    row for batch in LIVE_HISTORY.values() for row in batch], None)
+            except (URLError, OSError, ValueError, RuntimeError) as exc:
+                snapshot = (None, None, None, [], str(exc))
+            LIVE_CACHE.update(end=end, snapshot=snapshot)
+        return LIVE_CACHE["snapshot"]
 
-<section class="panel">
-<h2>Service scores and Kubernetes health</h2>
-<p id="updated">Loading...</p>
-<table>
-<thead><tr><th>Service</th><th>Anomaly score</th><th>Model status</th><th>Ready pods</th><th>Total pods</th><th>Restarts</th></tr></thead>
-<tbody id="services"></tbody>
-</table>
-</section>
 
-<section class="panel">
-<h2>Observed service dependencies</h2>
-<p class="note">These are the 12 dependencies observed in the collected traces, not necessarily the complete application dependency graph.</p>
-<div id="edges" class="edge-list"></div>
-</section>
+def records(frame):
+    return json.loads(frame.to_json(orient="records", double_precision=12))
 
-<section class="panel">
-<h2>Interpretation and limitations</h2>
-<p class="note" id="note"></p>
-<p>Scores measure forecast error against the saved healthy-baseline model. Each service uses its own validation threshold. These are experimental anomaly indicators, not failure probabilities or validated cascading-failure predictions.</p>
-<p id="kubeerror" class="bad"></p>
-<button onclick="refresh()">Refresh now</button>
-</section>
-</main>
-<script>
-async function refresh(){
- try{
-  const response=await fetch('/api/data');
-  const d=await response.json();
-  if(d.error) throw new Error(d.error);
-  const anomalies=d.services.filter(s=>s.status==='ANOMALY CANDIDATE').length;
-  document.getElementById('total').textContent=d.services.length;
-  document.getElementById('anomalies').textContent=anomalies;
-  document.getElementById('normal').textContent=d.services.filter(s=>s.status==='NORMAL').length;
-  document.getElementById('threshold').textContent=d.threshold;
-  document.getElementById('updated').textContent='Updated: '+new Date().toLocaleTimeString();
-  document.getElementById('note').textContent=d.note;
 
-  const exp=d.experiment || {rows:[]};
-  document.getElementById('experimentRun').textContent =
-    exp.run ? 'Experiment run: '+exp.run : 'No experiment data found.';
-  document.getElementById('experimentRows').innerHTML =
-    (exp.rows || []).map(r=>`<tr>
-      <td>${r.stage}</td><td>${r.service}</td><td>${r.spans}</td>
-      <td>${Number(r.median_ms).toFixed(4)}</td>
-      <td>${Number(r.p95_ms).toFixed(4)}</td>
-    </tr>`).join('') ||
-    '<tr><td colspan="5">No trace measurements available.</td></tr>';
+def get_dashboard_data():
+    services = checkpoint()["services"]
+    limits = dict(zip(services, checkpoint()["threshold"]))
+    rolling = pd.read_csv(RUN / "rolling_predictions.csv")
+    scores, predicted, metrics, history, reason = live_snapshot()
+    live = scores is not None
+    if not live:
+        predicted = rolling.prediction_time_utc.max()
+        latest = rolling[rolling.prediction_time_utc == predicted].set_index("service")
+        scores = []
+        for service in services:
+            row = latest.loc[service] if service in latest.index else None
+            scores.append(dict(service=service, score=float(row.anomaly_score)
+                               if row is not None and pd.notna(row.anomaly_score) else None,
+                               status=str(row.status) if row is not None else "INSUFFICIENT DATA",
+                               observed_features=int(row.observed_features) if row is not None else 0))
+        metrics = pd.read_csv(RUN / "combined_metrics.csv")
+        history = records(rolling.rename(columns={"model_target_timestamp":"timestamp"})
+                          [["timestamp","service","anomaly_score"]])
+    health, kube_error = get_pod_health(services)
+    for item in scores:
+        limit = float(limits[item["service"]])
+        item.update(threshold=limit if np.isfinite(limit) else None,
+                    health=health[item["service"]])
+    metrics = metrics.copy()
+    metrics["service"] = metrics.pod.map(lambda p: next(
+        (s for s in services if p.startswith(s+"-")), None))
+    metrics = metrics.groupby(["timestamp","service"], as_index=False)[
+        ["cpu_cores","memory_bytes"]].mean()
+    traces = []
+    for path in sorted(RUN.glob("stage_*_traces.csv")):
+        frame = pd.read_csv(path)[["timestamp","service","duration_ms"]].dropna()
+        frame["stage"] = int(path.name.split("_")[1])
+        traces.extend(records(frame))
+    return dict(services=scores, experiment=get_experiment_data(),
+                edges=records(pd.read_csv(DATA / "dependencies.csv")),
+                threshold="Per-service P95", kubernetes_error=kube_error,
+                note="Experimental healthy-baseline forecast error.",
+                live=live, collection_error=reason, prediction_time_utc=predicted,
+                history=history, metrics=records(metrics), traces=traces)
 
-  document.getElementById('kubeerror').textContent=d.kubernetes_error ?
-    'Kubernetes status unavailable: '+d.kubernetes_error : '';
-  document.getElementById('services').innerHTML=d.services.map(s=>{
-   const h=s.health;
-   const statusClass=s.status==='NORMAL'?'normal':s.status==='ANOMALY CANDIDATE'?'anomaly':'bad';
-   return `<tr>
-    <td>${s.service}</td><td>${s.score===null ? "N/A" : s.score.toFixed(5)}</td>
-    <td class="${statusClass}">${s.status}</td>
-    <td>${h.ready}</td><td>${h.pods}</td><td class="${h.restarts>0?'anomaly':''}">${h.restarts}</td>
-   </tr>`;
-  }).join('');
-  document.getElementById('edges').innerHTML=d.edges.map(e=>
-   `<div class="edge">${e.source_service} → ${e.target_service}</div>`
-  ).join('');
- }catch(e){
-  document.getElementById('updated').textContent='Dashboard error: '+e.message;
- }
-}
-refresh();
-setInterval(refresh,15000);
-</script>
-</body>
-</html>
-"""
+
+HTML = Path(__file__).with_name("monitor.html").read_text(encoding="utf8")
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -421,6 +331,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(500)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif self.path == "/plotly.js":
+            payload = files("plotly").joinpath("package_data/plotly.min.js").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.send_header("Cache-Control", "max-age=86400")
             self.end_headers()
             self.wfile.write(payload)
         elif self.path == "/":
@@ -438,4 +355,4 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("Dashboard running at http://localhost:8050")
-    ThreadingHTTPServer(("0.0.0.0", 8050), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", 8050), Handler).serve_forever()

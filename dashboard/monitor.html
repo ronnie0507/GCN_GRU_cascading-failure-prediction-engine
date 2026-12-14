@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GCN-GRU Microservice Monitor</title><script src="/plotly.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#19312f;font:15px/1.5 "Segoe UI",Arial,sans-serif}header{background:#103b37;color:white;padding:28px max(5vw,20px)}header small{letter-spacing:.12em;color:#b2d7c6}h1{font-size:clamp(27px,4vw,40px);margin:2px 0 8px;font-weight:600;letter-spacing:-.04em}header p{color:#d2e3dc;margin:0}main{max-width:1440px;margin:auto;padding:22px 4vw 48px}h2,h3{margin:0;font-weight:600;letter-spacing:-.02em}section,article{background:white;padding:20px;border:1px solid #d6e0da;border-radius:10px;margin:12px 0}section p,article p{margin:4px 0 12px;color:#526862}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{padding:7px 10px;text-align:left;border-bottom:1px solid #e4ebe7}th{font-size:12px;color:#51665d}.scroll{overflow:auto}.plot{height:330px}.network{height:445px}.ok{color:#147454}.alert{color:#a34b08}.stats{display:flex;gap:24px;flex-wrap:wrap;font-size:16px;font-weight:600}select{padding:6px;border:1px solid #adbeb4;border-radius:5px}@media(max-width:850px){.grid{display:block}.network{height:500px}main{padding:12px}article,section{padding:12px}}
+</style>
+<header><small>ONLINE BOUTIQUE &nbsp; / &nbsp; GCN–GRU V2</small><h1>Microservice anomaly monitor</h1><p id="source" role="status">Loading predictions…</p></header>
+<main><section><div class="stats" id="counts"></div><p id="time"></p><p id="availability"></p><div class="scroll"><table><thead><tr><th>Microservice</th><th>Forecast error</th><th>Validation P95</th><th>Status</th><th>Features</th><th>Ready / total pods</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<section><h2>Service telemetry</h2><label>Service <select id="service"></select></label><div class="grid"><div><h3>Anomaly score</h3><div class="plot" id="score"></div></div><div><h3>CPU usage</h3><div class="plot" id="cpu"></div></div><div><h3>Memory usage</h3><div class="plot" id="memory"></div></div><div><h3>Observed span latency</h3><p>Recorded Jaeger spans from the experiment</p><div class="plot" id="latency"></div></div></div></section>
+<section><h2>Observed dependency graph</h2><p>Arrows follow calls seen in the captured traces. Coverage is partial. Green indicates normal, amber an anomaly candidate, and gray insufficient data.</p><div id="network" class="network"></div></section>
+<section><h2>Fault injection experiment</h2><p id="experiment"></p><div id="stages" class="plot"></div></section></main>
+<script>
+const el=id=>document.getElementById(id), stages=['Baseline · 0 ms','Fault · 100 ms','Fault · 300 ms','Recovery · 0 ms'];
+let data;
+const fmt=n=>n==null?'—':n.toPrecision(6), utc=t=>new Date(t*1000).toISOString();
+const color=s=>s.status==='NORMAL'?'#21845e':s.status==='ANOMALY CANDIDATE'?'#ce7019':'#85908d';
+function plot(id,traces,layout={}){
+ return Plotly.react(el(id),traces,{margin:{l:58,r:24,t:16,b:58},font:{family:'Segoe UI, Arial',color:'#26413c'},colorway:['#1f7364','#d07c26'],uirevision:id+(id==='network'?'':el('service').value)+data.live,showlegend:false,...layout},{responsive:true,displaylogo:false});
+}
+function timeline(id,rows,key,unit,limit){
+ const xs=rows.map(r=>utc(r.timestamp)), ys=rows.map(r=>r[key]);
+ const traces=[{x:xs,y:ys,type:'scatter',mode:id==='latency'?'markers':'lines+markers',marker:{size:4},name:unit}];
+ const layout={xaxis:{type:'date',title:{text:'UTC'}},yaxis:{title:{text:unit}},annotations:[]};
+ if(limit!=null && xs.length){
+ layout.shapes=[{type:'line',xref:'paper',x0:0,x1:1,y0:limit,y1:limit,line:{dash:'dot',color:'#a75114'}}];
+ layout.yaxis.autorangeoptions={include:limit};
+ layout.annotations.push({xref:'paper',x:1,y:limit,text:'Validation P95',showarrow:false,yshift:10});
+ }
+ if(!ys.some(y=>y!=null))layout.annotations.push({xref:'paper',yref:'paper',x:.5,y:.5,text:'No observations for this service',showarrow:false});
+ return plot(id,traces,layout);
+}
+function telemetry(){
+ const name=el('service').value, byService=r=>r.service===name;
+ const metrics=data.metrics.filter(byService), selected=data.services.find(byService);
+ return Promise.all([timeline('score',data.history.filter(byService),'anomaly_score','Forecast error',selected.threshold),
+ timeline('cpu',metrics,'cpu_cores','CPU cores'),timeline('memory',metrics.map(r=>({...r,mib:r.memory_bytes==null?null:r.memory_bytes/1048576})),'mib','MiB'),
+ timeline('latency',data.traces.filter(byService),'duration_ms','Span duration (ms)')]);
+}
+function network(){
+ const nodes=[...data.services].sort((a,b)=>a.service.localeCompare(b.service));
+ const pos=new Map(nodes.map((n,i)=>{const a=i*2*Math.PI/nodes.length;return [n.service,[Math.cos(a),Math.sin(a)]]}));
+ const arrows=data.edges.map(e=>{const [ax,ay]=pos.get(e.source_service),[x,y]=pos.get(e.target_service);
+ return {ax,ay,x,y,xref:'x',yref:'y',axref:'x',ayref:'y',showarrow:true,text:'',arrowhead:3,arrowcolor:'#899f95',arrowsize:1.5,arrowwidth:1.3,standoff:9,startstandoff:8}});
+ const xy=nodes.map(n=>pos.get(n.service));
+ return plot('network',[{x:xy.map(v=>v[0]),y:xy.map(v=>v[1]),text:nodes.map(n=>n.service),customdata:nodes.map(n=>n.status),textposition:xy.map(v=>v[1]>.1?'top center':'bottom center'),hovertemplate:'%{text}<br>%{customdata}<extra></extra>',mode:'markers+text',marker:{size:16,color:nodes.map(color)}}],{annotations:arrows,xaxis:{visible:false,range:[-1.55,1.55]},yaxis:{visible:false,range:[-1.25,1.25]},margin:{l:12,r:12,t:15,b:15}});
+}
+function cell(row,v){row.insertCell().textContent=v}
+async function refresh(){
+ try{
+ const response=await fetch('/api/data',{cache:'no-store'});const d=await response.json();if(!response.ok)throw Error(d.error||response.status);
+ data=d;el('source').textContent=d.live?'Live Prometheus inference':'Recorded experiment · '+d.experiment.run;
+ el('time').textContent='Last prediction: '+d.prediction_time_utc+'  ·  Dashboard refresh: 10 seconds';
+ el('availability').textContent=[d.live?'':'Live metrics unavailable.',d.kubernetes_error?'Kubernetes pod health unavailable.':''].join(' ');
+ el('counts').textContent=d.services.length+' services  ·  '+d.services.filter(s=>s.status==='ANOMALY CANDIDATE').length+' anomaly candidates  ·  '+d.services.filter(s=>s.status==='NORMAL').length+' normal';
+ el('rows').replaceChildren();for(const s of d.services){const r=el('rows').insertRow();[s.service,fmt(s.score),fmt(s.threshold),s.status,s.observed_features+'/2',d.kubernetes_error?'—':s.health.ready+' / '+s.health.pods].forEach(v=>cell(r,v));r.cells[3].style.color=color(s)}
+ if(!el('service').length){for(const s of [...d.services].sort((a,b)=>a.service.localeCompare(b.service)))el('service').add(new Option(s.service,s.service));el('service').value='frontend'}
+ el('experiment').textContent='Run '+d.experiment.run+' · Frontend Jaeger span durations grouped by configured delay.';
+ const groups=stages.map((s,i)=>d.traces.filter(r=>r.service==='frontend'&&r.stage===i+1));
+ await Promise.all([telemetry(),network(),plot('stages',groups.map((g,i)=>({type:'box',name:stages[i],x:g.map(()=>stages[i]),y:g.map(r=>r.duration_ms),boxpoints:'all',jitter:.25})),{xaxis:{categoryorder:'array',categoryarray:stages},yaxis:{title:{text:'Observed latency (ms)'}}})]);
+ }catch(e){el('source').textContent='Refresh failed · '+e.message+' · Displayed values may be stale'}finally{setTimeout(refresh,10000)}
+}
+el('service').onchange=telemetry;refresh();
+</script></html>
